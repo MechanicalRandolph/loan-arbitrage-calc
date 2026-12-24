@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Installment Investment Calculator</title>
+<style>
+body{font-family:-apple-system,Helvetica,Arial;max-width:760px;margin:24px auto;padding:0 16px;color:#222;background:#fff}
+h1{font-size:22px} h2{font-size:15px;margin-top:22px}
+label{display:flex;justify-content:space-between;align-items:center;padding:4px 0;max-width:440px}
+input,select{font:inherit;width:130px;padding:3px 6px;text-align:right;box-sizing:border-box}
+table{width:100%;border-collapse:collapse;font-size:13px} td{padding:3px 5px;border-bottom:1px solid #eee;text-align:right;white-space:nowrap}
+td:first-child{text-align:left} td input{width:90px}
+tr.head td{font-weight:700;border-bottom:1.5px solid #999}
+.wide{overflow-x:auto}
+.big{font-size:28px;font-weight:700}.good{color:#1b7f3b}.bad{color:#c53030}
+.note{color:#666;font-size:13px}
+</style>
+</head>
+<body>
+<h1>What does each installment earn?</h1>
+
+<h2>Your numbers</h2>
+<label>Amount of each installment ($)<input id="amt" type="number" value="10300"></label>
+<label>Installments a year<select id="per"><option value="1">1</option><option value="2">2</option><option value="3" selected>3 (every 4 months)</option><option value="4">4</option><option value="12">12</option></select></label>
+<label>Number of years you get them<input id="years" type="number" value="4"></label>
+<label>Loan interest rate (% a year)<input id="rate" type="number" step="0.01" value="8.07"></label>
+<label>Investment return (% a year)<input id="ret" type="number" step="0.1" value="8"></label>
+<label>Loan fee (% of each installment)<input id="fee" type="number" step="0.001" value="1.057"></label>
+<label>Years until payments start<input id="start" type="number" step="0.5" value="4.5"></label>
+<label>Years to pay it back<input id="term" type="number" value="10"></label>
+<label>How often you pay<select id="fp"><option value="52">Weekly</option><option value="26">Every 2 weeks</option><option value="12" selected>Monthly</option><option value="4">Every 3 months</option><option value="3">Every 4 months</option><option value="1">Once a year</option></select></label>
+<label>Years to track<input id="track" type="number" value="15"></label>
+<label>Tax on earnings (%)<input id="tax" type="number" value="15"></label>
+
+<h2>Total at the end</h2>
+<div id="net" class="big"></div>
+<div class="note">Earnings minus loan interest and tax, with every installment added up.</div>
+<p id="compare"></p>
+
+<h2>Each installment</h2>
+<p class="note">Change the amount or either rate on any row. Changing a number at the top resets that column.</p>
+<div class="wide"><table id="rows"></table></div>
+
+<h2>Over time</h2>
+<label>Show<select id="what"><option value="earn">Earnings</option><option value="value">Investment worth</option><option value="owed">Loan still owed</option><option value="net">Gain after loan and tax</option></select></label>
+<div class="wide"><table id="time"></table></div>
+
+<p class="note">Each installment is treated as its own loan. Simple interest builds until payments start and is then added to the balance. Payments come from your other income. Returns are assumed steady; real ones are not.</p>
+
+<script>
+const $ = id => document.getElementById(id);
+const num = id => parseFloat($(id).value) || 0;
+const money = v => (v < -0.5 ? '-$' : '$') + Math.abs(Math.round(v)).toLocaleString();
+const ORD = n => n + (['th', 'st', 'nd', 'rd'][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] || 'th');
+let list = [];
+
+function build() {   // one row per installment, keeping anything typed on a row
+  const per = +$('per').value, n = Math.max(0, Math.min(120, Math.round(num('years') * per)));
+  list = Array.from({ length: n }, (_, k) => Object.assign(list[k] || { amt: num('amt'), rate: num('rate'), ret: num('ret') },
+    { name: `Y${Math.floor(k / per) + 1} ${ORD(k % per + 1)}`, t: k / per }));
+  $('rows').innerHTML = '<tr class="head"><td>Installment</td><td>Amount</td><td>Loan %</td><td>Return %</td><td>Payment</td><td>Earnings</td><td>Interest</td><td>Gain</td></tr>' +
+    list.map((d, k) => `<tr><td>${d.name}</td>` + ['amt', 'rate', 'ret'].map(f => `<td><input type="number" step="any" data-k="${k}" data-f="${f}" value="${d[f]}"></td>`).join('') +
+      `<td id="p${k}"></td><td id="e${k}"></td><td id="i${k}"></td><td id="g${k}"></td></tr>`).join('') +
+    '<tr class="head"><td>Total</td><td id="tA"></td><td></td><td></td><td id="tP"></td><td id="tE"></td><td id="tI"></td><td id="tG"></td></tr>';
+}
+
+// where one installment stands at time T (in years)
+function at(d, T, p) {
+  if (T < d.t - 1e-9) return null;
+  const net = d.amt * (1 - p.fee / 100), r = d.rate / 100, g = 1 + d.ret / 100;
+  const start = Math.max(p.start, d.t), owedAtStart = d.amt * (1 + r * (start - d.t));
+  const n = Math.max(1, Math.round(p.term * p.fp)), i = r / p.fp;
+  const pay = i === 0 ? owedAtStart / n : owedAtStart * i / (1 - Math.pow(1 + i, -n));
+  const m = Math.max(0, Math.min(n, Math.floor((T - start) * p.fp + 1e-6)));   // payments made so far
+  let owed, interest;
+  if (T < start) { owed = d.amt * (1 + r * (T - d.t)); interest = owed - d.amt; }
+  else {
+    owed = m >= n ? 0 : i === 0 ? owedAtStart - pay * m : owedAtStart * Math.pow(1 + i, m) - pay * (Math.pow(1 + i, m) - 1) / i;
+    interest = owed + pay * m - d.amt;
+  }
+  const value = net * Math.pow(g, T - d.t), earn = value - net;
+  const gain = value - Math.max(earn, 0) * p.tax / 100 - owed - pay * m;
+  // the same payments invested by you instead, with no loan
+  let alt = 0;
+  for (let k = 1; k <= m; k++) alt += pay * Math.pow(g, T - start - k / p.fp);
+  const altGain = (alt - pay * m) * (1 - (alt > pay * m ? p.tax / 100 : 0));
+  return { value, earn, owed, interest, pay, net: gain, altGain };
+}
+
+function update() {
+  const p = { fee: num('fee'), start: num('start'), term: num('term'), fp: +$('fp').value, track: Math.min(60, num('track')), tax: num('tax') };
+  const tot = { A: 0, P: 0, E: 0, I: 0, G: 0, alt: 0 };
+  list.forEach((d, k) => {
+    const s = at(d, p.track, p);
+    for (const [c, v] of [['p', s && s.pay], ['e', s && s.earn], ['i', s && s.interest], ['g', s && s.net]]) $(c + k).textContent = s ? money(v) : 'not yet';
+    if (s) { tot.A += d.amt; tot.P += s.pay; tot.E += s.earn; tot.I += s.interest; tot.G += s.net; tot.alt += s.altGain; }
+  });
+  for (const c of ['A', 'P', 'E', 'I', 'G']) $('t' + c).textContent = money(tot[c]);
+  $('net').textContent = money(tot.G);
+  $('net').className = 'big ' + (tot.G >= 0 ? 'good' : 'bad');
+  const edge = tot.G - tot.alt;
+  $('compare').innerHTML = `Investing those same payments yourself, with no loan, would make <b>${money(tot.alt)}</b>. Borrowing comes out <b class="${edge >= 0 ? 'good' : 'bad'}">${money(Math.abs(edge))} ${edge >= 0 ? 'ahead' : 'behind'}</b>.`;
+
+  const what = $('what').value, years = [];
+  for (let y = 1; y <= p.track; y++) years.push(y);
+  $('time').innerHTML = '<tr class="head"><td>End of year</td>' + list.map(d => `<td>${d.name}</td>`).join('') + '<td>All</td></tr>' +
+    years.map(y => {
+      let sum = 0;
+      const cells = list.map(d => { const s = at(d, y, p); if (!s) return '<td></td>'; sum += s[what]; return `<td>${money(s[what])}</td>`; }).join('');
+      return `<tr><td>${y}</td>${cells}<td><b>${money(sum)}</b></td></tr>`;
+    }).join('');
+}
+
+document.addEventListener('input', e => {
+  const el = e.target;
+  if (el.dataset.f) list[el.dataset.k][el.dataset.f] = parseFloat(el.value) || 0;
+  else {
+    if (['amt', 'rate', 'ret'].includes(el.id)) { list.forEach(d => d[el.id] = num(el.id)); build(); }
+    if (['per', 'years'].includes(el.id)) build();
+  }
+  update();
+});
+build(); update();
+</script>
+</body>
+</html>

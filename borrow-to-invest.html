@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Borrow to Invest Calculator</title>
+<style>
+body{font-family:-apple-system,Helvetica,Arial;max-width:640px;margin:24px auto;padding:0 16px;color:#222;background:#fff}
+h1{font-size:22px} h2{font-size:15px;margin-top:22px}
+label{display:flex;justify-content:space-between;align-items:center;padding:4px 0}
+input,select{font:inherit;width:140px;padding:3px 6px;text-align:right}
+.big{font-size:28px;font-weight:700}
+.good{color:#1b7f3b}.bad{color:#c53030}
+table{width:100%;border-collapse:collapse} td{padding:4px 6px;border-bottom:1px solid #eee}
+td+td{text-align:right}
+.note{color:#666;font-size:13px}
+</style>
+</head>
+<body>
+<h1>Borrow to invest: does it pay?</h1>
+
+<h2>The loan</h2>
+<label>Loan comes as<select id="mode"><option value="school">School loan, 3 times a year</option><option value="lump">One lump sum</option></select></label>
+<div data-mode="school">
+<label>1st installment: housing, invested ($)<input id="d1" type="number" value="10300"></label>
+<label>1st installment: tuition, not invested ($)<input id="t1" type="number" value="6376"></label>
+<label>2nd installment: housing, invested ($)<input id="d2" type="number" value="10300"></label>
+<label>2nd installment: tuition, not invested ($)<input id="t2" type="number" value="6376"></label>
+<label>3rd installment: housing, invested ($)<input id="d3" type="number" value="10300"></label>
+<label>3rd installment: tuition, not invested ($)<input id="t3" type="number" value="6376"></label>
+<label>Years of school<input id="syears" type="number" value="4"></label>
+<label>Months after school before payments<input id="grace" type="number" value="6"></label>
+</div>
+<label data-mode="lump">Amount borrowed ($)<input id="L" type="number" value="10000"></label>
+<label>Loan rate (% a year)<input id="apr" type="number" step="0.01" value="8.07"></label>
+<label>Loan length (years)<input id="term" type="number" value="10"></label>
+<label>Payment type<select id="type"><option value="amort">Principal + interest</option><option value="io">Interest only</option></select></label>
+<label>How often you pay<select id="fp"><option value="12">Monthly</option><option value="26">Every 2 weeks</option><option value="52">Weekly</option><option value="3">Every 4 months (3 times a year)</option></select></label>
+<label>Payments come from<select id="src"><option value="income">Your income</option><option value="loan">The borrowed money</option></select></label>
+<label data-mode="lump">Upfront loan fee ($)<input id="fee" type="number" value="0"></label>
+<label>Upfront loan fee (%)<input id="feepct" type="number" step="0.001" value="1.057"></label>
+
+<h2>The investment</h2>
+<label data-mode="lump">Put borrowed money in<select id="fd"><option value="0">All at once</option><option value="52">Weekly</option><option value="26">Every 2 weeks</option><option value="12">Monthly</option><option value="4">Every 3 months</option><option value="3">Every 4 months (3 times a year)</option></select></label>
+<label data-mode="lump">Number of deposits (if not all at once)<input id="nd" type="number" value="12"></label>
+<label data-mode="lump">Interest on money waiting (% a year)<input id="cash" type="number" step="0.1" value="0"></label>
+<label>Expected return (% a year)<input id="ret" type="number" step="0.1" value="8"></label>
+<label>Years you keep it invested<input id="hold" type="number" value="15"></label>
+<label>Tax on the gain (%)<input id="tax" type="number" value="15"></label>
+<label>Tax saved on interest (%, 0 if unsure)<input id="ded" type="number" value="0"></label>
+
+<h2>Result (housing money invested)</h2>
+<div id="profit" class="big"></div>
+<div class="note">Profit after paying the loan, interest, fee and tax. In school-loan mode the fee comes out of each installment.</div>
+<table id="detail"></table>
+
+<div data-mode="school">
+<h2>Tuition side (not invested)</h2>
+<table id="tuition"></table>
+
+<h2>Each installment</h2>
+<table id="parts"></table>
+<p class="note">The result, graph and comparison above and below cover the housing money only. "Housing grows to" is at the end of the years you keep it invested, before tax and before any payments taken from it.</p>
+</div>
+
+<h2>Growth over the years</h2>
+<div id="legend" class="note"></div>
+<svg id="chart" viewBox="0 0 640 300" width="100%"></svg>
+<div id="tip" class="note">Point at the graph to see the numbers for that month.</div>
+<table id="years"></table>
+
+<h2>Compared with not borrowing</h2>
+<p id="compare"></p>
+
+<h2>If the return is different</h2>
+<table id="scen"></table>
+
+<p class="note">Assumes a steady return every year, one tax bill at the end, and no tax benefit from a loss. Real returns jump around, but the loan payment does not. Payments from the borrowed money use waiting cash first, then sell investments; any shortfall comes from your pocket. Any loan balance left is paid off when you sell.</p>
+
+<script>
+const $ = id => document.getElementById(id);
+const money = v => (v < 0 ? '-$' : '$') + Math.abs(Math.round(v)).toLocaleString();
+
+function run(p, ret) {
+  const school = p.mode === 'school', fp = p.fp;
+  const n = Math.max(1, Math.round(p.term * fp)), i = p.apr / 100 / fp;
+  const start = school ? p.syears + p.grace / 12 : 0;   // when payments begin
+  const events = [], parts = [];
+  if (school) {
+    for (let y = 0; y < p.syears; y++) for (let k = 0; k < 3; k++) {
+      const t = y + k / 3, gross = p['d' + (k + 1)], net = gross * (1 - p.feepct / 100);
+      if (t > p.hold) continue;
+      parts.push({ year: y + 1, num: k + 1, t, gross, net });
+      events.push({ t, dep: net, gross });
+    }
+  } else {
+    const count = p.fd ? Math.max(1, Math.round(p.nd)) : 1;
+    for (let k = 0; k < count; k++) { const t = p.fd ? k / p.fd : 0; if (t <= p.hold) events.push({ t, dep: p.L / count }); }
+  }
+  if (start <= p.hold) events.push({ t: start, begin: true });
+  for (let k = 1; k <= n; k++) { const t = start + k / fp; if (t <= p.hold + 1e-9) events.push({ t, k }); }
+  const marks = Math.ceil(p.hold * 12);
+  for (let m = 0; m <= marks; m++) events.push({ t: Math.min(m / 12, p.hold), snap: true });
+  const rank = e => e.dep !== undefined ? 0 : e.begin ? 1 : e.k ? 2 : 3;
+  const when = e => Math.round(e.t * 1e6);
+  events.sort((a, b) => when(a) - when(b) || rank(a) - rank(b));
+
+  const basis = school ? parts.reduce((s, d) => s + d.net, 0) : p.L;   // money actually received
+  let t = 0, cash = school ? 0 : p.L, inv = 0;
+  let principal = school ? 0 : p.L, accrued = 0, bal = principal, repaying = false, pay = 0;
+  let interest = 0, income = school ? 0 : p.fee, alt = income, used = 0;
+  const series = [];
+  for (const e of events) {
+    const dt = Math.max(e.t - t, 0); t = e.t;
+    inv *= Math.pow(1 + ret / 100, dt); cash *= Math.pow(1 + p.cash / 100, dt); alt *= Math.pow(1 + ret / 100, dt);
+    if (school && !repaying) {   // simple interest builds on each installment from the day it arrives
+      const add = principal * p.apr / 100 * dt; accrued += add; interest += add; bal = principal + accrued;
+    }
+    if (e.dep !== undefined) {
+      if (school) { inv += e.dep; principal += e.gross; bal = principal + accrued; }
+      else { const d = Math.min(e.dep, cash); cash -= d; inv += d; }
+    }
+    if (e.begin) {               // unpaid interest is added to the loan and the payment is set
+      repaying = true;
+      pay = p.type === 'io' ? bal * i : (i === 0 ? bal / n : bal * i / (1 - Math.pow(1 + i, -n)));
+    }
+    if (e.k) {
+      const int = bal * i;
+      const toPrincipal = p.type === 'io' ? (e.k === n ? bal : 0) : Math.min(pay - int, bal);
+      bal -= toPrincipal; interest += int;
+      let due = int + toPrincipal;
+      if (p.src === 'loan') {    // waiting cash first, then sell some of the investment
+        const c = Math.min(due, cash); cash -= c; due -= c;
+        const sold = Math.min(due, inv); inv -= sold; due -= sold;
+        used += c + sold;
+      }
+      income += due; alt += due;
+    }
+    if (e.snap) {                // what you would have if you sold at this point
+      const worth = inv + cash;
+      const profitNow = worth - Math.max(worth + used - basis, 0) * p.tax / 100 - bal - income + interest * p.ded / 100;
+      series.push({ t: e.t, v: [worth, bal, income, profitNow] });
+    }
+  }
+  const value = inv + cash;
+  const tax = Math.max(value + used - basis, 0) * p.tax / 100;
+  const saved = interest * p.ded / 100;
+  const profit = value - tax - bal - income + saved;
+  const altProfit = alt - income - Math.max(alt - income, 0) * p.tax / 100;
+  for (const d of parts) {
+    d.interest = d.gross * p.apr / 100 * Math.max(Math.min(start, p.hold) - d.t, 0);
+    d.grew = d.net * Math.pow(1 + ret / 100, p.hold - d.t);
+  }
+  return { series, parts, basis, pay, interest, value, tax, saved, bal, income, profit, altProfit };
+}
+
+function breakEven(p) {
+  let lo = -50, hi = 100;
+  for (let k = 0; k < 60; k++) { const mid = (lo + hi) / 2; run(p, mid).profit > 0 ? hi = mid : lo = mid; }
+  return hi;
+}
+
+function update() {
+  const p = { type: $('type').value, src: $('src').value, mode: $('mode').value, fp: +$('fp').value, fd: +$('fd').value };
+  for (const k of ['L', 'apr', 'term', 'fee', 'ret', 'hold', 'tax', 'ded', 'nd', 'cash', 'd1', 'd2', 'd3', 't1', 't2', 't3', 'syears', 'grace', 'feepct']) p[k] = parseFloat($(k).value) || 0;
+  document.querySelectorAll('[data-mode]').forEach(el => el.style.display = el.dataset.mode === p.mode ? '' : 'none');
+  const borrowing = p.mode === 'school' ? p.d1 + p.d2 + p.d3 > 0 && p.syears > 0 : p.L > 0;
+  if (!borrowing || p.term <= 0 || p.hold <= 0) { $('profit').textContent = 'Enter an amount and years above 0'; return; }
+  const r = run(p, p.ret);
+  $('profit').textContent = money(r.profit);
+  $('profit').className = 'big ' + (r.profit >= 0 ? 'good' : 'bad');
+  const row = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
+  $('detail').innerHTML =
+    row('Loan payment each time', money(r.pay)) +
+    row('Total interest paid', money(r.interest)) +
+    row('Worth at the end', money(r.value)) +
+    row('Paid from your own pocket', money(r.income)) +
+    row('Tax on the gain', money(r.tax)) +
+    row('Loan balance paid off at sale', money(r.bal)) +
+    row('Return needed to break even', breakEven(p).toFixed(2) + '% a year');
+  drawChart(p, r.series);
+  const cells = a => '<tr>' + a.map(v => `<td>${v}</td>`).join('') + '</tr>';
+  const sum = k => r.parts.reduce((s, d) => s + d[k], 0);
+  const names = ['1st', '2nd', '3rd'];
+  $('parts').innerHTML = cells(['Installment', 'Tuition', 'Housing', 'Housing interest', 'Housing grows to']) +
+    r.parts.map(d => cells([`Year ${d.year}, ${names[d.num - 1]}`, money(p['t' + d.num]), money(d.gross), money(d.interest), money(d.grew)])).join('') +
+    cells(['<b>Total</b>', `<b>${money(r.parts.reduce((s, d) => s + p['t' + d.num], 0))}</b>`, `<b>${money(sum('gross'))}</b>`, `<b>${money(sum('interest'))}</b>`, `<b>${money(sum('grew'))}</b>`]);
+  if (p.mode === 'school') {   // tuition side: borrowed and repaid, never invested
+    const start = p.syears + p.grace / 12, i = p.apr / 100 / p.fp, n = Math.max(1, Math.round(p.term * p.fp));
+    let borrowed = 0, built = 0;
+    for (let y = 0; y < p.syears; y++) for (let k = 0; k < 3; k++) {
+      const amt = p['t' + (k + 1)]; borrowed += amt; built += amt * p.apr / 100 * (start - y - k / 3);
+    }
+    const owed = borrowed + built;
+    const pay = p.type === 'io' ? owed * i : (i === 0 ? owed / n : owed * i / (1 - Math.pow(1 + i, -n)));
+    const interest = built + (p.type === 'io' ? pay * n : pay * n - owed);
+    const row2 = (a, b) => `<tr><td>${a}</td><td>${b}</td></tr>`;
+    $('tuition').innerHTML = row2('Tuition borrowed', money(borrowed)) + row2('Owed when payments start', money(owed)) +
+      row2('Tuition payment each time', money(pay)) + row2('Total tuition interest', money(interest)) +
+      row2('Housing + tuition payment together', money(pay + r.pay));
+  }
+  const edge = r.profit - r.altProfit;
+  $('compare').innerHTML = `Investing only what came out of your pocket, on the same dates and with no loan, would make <b>${money(r.altProfit)}</b>. Borrowing comes out <b class="${edge >= 0 ? 'good' : 'bad'}">${money(Math.abs(edge))} ${edge >= 0 ? 'ahead' : 'behind'}</b>.`;
+  $('scen').innerHTML = [-10, 0, 4, p.ret, 12].filter((v, k, a) => a.indexOf(v) === k).sort((a, b) => a - b)
+    .map(v => { const s = run(p, v).profit; return row(v + '% a year', `<span class="${s >= 0 ? 'good' : 'bad'}">${money(s)}</span>`); }).join('');
+}
+// fee in $ and in %: typing one fills the other; a new loan amount keeps the one typed last
+let feeTyped = 'fee';
+function syncFee(e) {
+  const id = e.target.id;
+  if (id === 'fee' || id === 'feepct') feeTyped = id; else if (id !== 'L') return;
+  const L = parseFloat($('L').value), v = parseFloat($(feeTyped).value);
+  const other = feeTyped === 'fee' ? 'feepct' : 'fee';
+  if (!(L > 0) || isNaN(v)) { $(other).value = ''; return; }
+  $(other).value = feeTyped === 'fee' ? +(v / L * 100).toFixed(3) : +(v / 100 * L).toFixed(2);
+}
+const NAMES = ['Investment worth', 'Loan still owed', 'Your money put in', 'Profit if sold then'];
+const COLORS = ['#257de0', '#f47230', '#f2a600', '#008a17'];
+const X0 = 64, X1 = 628, Y0 = 12, Y1 = 270;
+let chartData = [], xOf;
+function drawChart(p, series) {
+  chartData = series;
+  const all = series.flatMap(d => d.v), lo = Math.min(0, ...all), hi = Math.max(1, ...all);
+  const raw = (hi - lo) / 5, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = mag * [1, 2, 5, 10].find(k => k * mag >= raw);
+  const bottom = Math.floor((lo + step * 0.05) / step) * step, top = Math.ceil(hi / step) * step;
+  xOf = t => X0 + t / p.hold * (X1 - X0);
+  const y = v => Y1 - (v - bottom) / (top - bottom) * (Y1 - Y0);
+  let g = '';
+  for (let v = bottom; v <= top + step / 2; v += step)
+    g += `<line x1="${X0}" x2="${X1}" y1="${y(v)}" y2="${y(v)}" stroke="${Math.abs(v) < 1 ? '#888' : '#e6e6e6'}"/><text x="${X0 - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11" fill="#666">${money(v)}</text>`;
+  const every = Math.max(1, Math.ceil(p.hold / 10));
+  for (let t = 0; t <= p.hold + 1e-9; t += every)
+    g += `<text x="${xOf(t)}" y="${Y1 + 18}" text-anchor="middle" font-size="11" fill="#666">Yr ${t}</text>`;
+  NAMES.forEach((n, k) => g += `<polyline fill="none" stroke="${COLORS[k]}" stroke-width="2" points="${series.map(d => xOf(d.t) + ',' + y(d.v[k])).join(' ')}"/>`);
+  $('chart').innerHTML = g + `<line id="cross" y1="${Y0}" y2="${Y1}" stroke="#999" visibility="hidden"/>`;
+  $('legend').innerHTML = NAMES.map((n, k) => `<span style="display:inline-block;margin-right:14px"><span style="display:inline-block;width:14px;height:3px;background:${COLORS[k]};vertical-align:middle;margin-right:5px"></span>${n}</span>`).join('');
+  const yearly = series.filter((d, k) => k === series.length - 1 || Math.abs(d.t - Math.round(d.t)) < 1e-6);
+  $('years').innerHTML = '<tr><td>Year</td><td>Worth</td><td>Owed</td><td>Put in</td><td>Profit</td></tr>' +
+    yearly.map(d => `<tr><td>${+d.t.toFixed(2)}</td>${d.v.map(v => `<td>${money(v)}</td>`).join('')}</tr>`).join('');
+}
+$('chart').addEventListener('mousemove', e => {
+  if (!chartData.length) return;
+  const box = $('chart').getBoundingClientRect(), mx = (e.clientX - box.left) / box.width * 640;
+  const d = chartData.reduce((a, b) => Math.abs(xOf(b.t) - mx) < Math.abs(xOf(a.t) - mx) ? b : a);
+  const c = $('cross'); c.setAttribute('x1', xOf(d.t)); c.setAttribute('x2', xOf(d.t)); c.setAttribute('visibility', 'visible');
+  $('tip').textContent = 'Month ' + Math.round(d.t * 12) + ': ' + NAMES.map((n, k) => n + ' ' + money(d.v[k])).join(' · ');
+});
+
+document.addEventListener('input', syncFee);   // must run before update
+document.addEventListener('input', update);
+document.addEventListener('change', update);
+update();
+</script>
+</body>
+</html>
